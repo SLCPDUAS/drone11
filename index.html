@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SLCPD UAV INVENTORY</title>
+
+<style>
+body { font-family: Arial,sans-serif; background:#f4f6f8; margin:0; }
+h1 { background:#0b5ed7; color:white; padding:15px; text-align:center; margin:0; }
+.section { background:white; margin:15px; padding:15px; border-radius:8px; box-shadow:0 0 10px rgba(0,0,0,.1); }
+input, textarea { width:100%; padding:10px; margin:6px 0; font-size:16px; }
+button { width:100%; padding:14px; margin:6px 0; font-size:16px; border:none; border-radius:6px; cursor:pointer; }
+.green { background:#198754;color:white; }
+.red { background:#dc3545;color:white; }
+.blue { background:#0b5ed7;color:white; }
+.admin { background:#6f42c1;color:white; }
+.hidden { display:none; }
+small { display:block;margin-top:4px; }
+.adminDrone { margin-bottom:15px; }
+.adminDrone table { width:100%; border-collapse:collapse; margin-top:5px; }
+.adminDrone th, .adminDrone td { border:1px solid #ccc; padding:4px; text-align:left; font-size:14px; }
+.adminDrone th { background:#eee; }
+.highlight { background:#ffcccc; }
+</style>
+</head>
+
+<body>
+<h1>SLCPD UAV INVENTORY</h1>
+
+<div class="section">
+  <h3>User Info</h3>
+  <input id="userName" placeholder="Name">
+  <input id="userIBM" placeholder="IBM Number">
+  <textarea id="notes" placeholder="Notes (REQUIRED on check-in)"></textarea>
+</div>
+
+<div class="section">
+  <button class="admin" onclick="toggleAdmin()">Admin</button>
+</div>
+
+<div id="adminPanel" class="section hidden">
+  <h3>Admin Panel</h3>
+  <input id="newDrone" placeholder="New Drone Name">
+  <button class="blue" onclick="addDrone()">Add Drone</button>
+  <button onclick="exportCSV()">Export Log to CSV</button>
+  <div id="adminDroneList"></div>
+</div>
+
+<div class="section">
+  <h3>Drones</h3>
+  <div id="droneList"></div>
+</div>
+
+<!-- Firebase -->
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.2/firebase-database-compat.js"></script>
+
+<script>
+// ----------------------------
+// 🔹 STEP 1: Replace with your Firebase config
+// ----------------------------
+const firebaseConfig = {
+  apiKey: "YOUR_API_KEY",
+  authDomain: "YOUR_AUTH_DOMAIN",
+  databaseURL: "YOUR_DATABASE_URL",
+  projectId: "YOUR_PROJECT_ID",
+  storageBucket: "",
+  messagingSenderId: "",
+  appId: ""
+};
+
+firebase.initializeApp(firebaseConfig);
+const db = firebase.database();
+const dronesRef = db.ref('drones');
+const logRef = db.ref('log');
+
+// ----------------------------
+// 🔹 Local mirrors of database
+// ----------------------------
+let drones = {};
+let logData = {};
+const ADMIN_PIN = "1019";
+
+// ----------------------------
+// 🔹 Live listeners
+// ----------------------------
+dronesRef.on('value', snap => {
+  drones = snap.val() || {};
+  renderDrones();
+  renderAdmin();
+});
+logRef.on('value', snap => {
+  logData = snap.val() || {};
+  renderDrones();
+  renderAdmin();
+});
+
+// ----------------------------
+// 🔹 Rendering functions
+// ----------------------------
+function lastStatus(id) {
+  const entries = [];
+  for (let key in logData) if (logData[key].droneId === id) entries.push(logData[key]);
+  return entries.length ? entries[entries.length-1] : null;
+}
+
+function renderDrones() {
+  droneList.innerHTML = "";
+  Object.keys(drones).forEach(id => {
+    const d = drones[id];
+    const status = lastStatus(id);
+    const div = document.createElement("div");
+    if (status && status.action === "OUT") {
+      div.innerHTML = `<button class="red" onclick="checkIn('${id}')">
+        ${d.name}
+        <small>Checked out by ${status.name} (IBM ${status.ibm})</small>
+        <small>${status.time}</small>
+      </button>`;
+    } else {
+      div.innerHTML = `<button class="green" onclick="checkOut('${id}')">
+        ${d.name}
+        <small>Available</small>
+      </button>`;
+    }
+    droneList.appendChild(div);
+  });
+}
+
+function renderAdmin() {
+  adminDroneList.innerHTML = "";
+  Object.keys(drones).forEach(id => {
+    const d = drones[id];
+    const container = document.createElement("div");
+    container.className = "adminDrone";
+
+    const header = document.createElement("div");
+    header.textContent = d.name;
+    const del = document.createElement("button");
+    del.textContent = "Delete";
+    del.onclick = () => deleteDrone(id);
+    header.appendChild(del);
+    container.appendChild(header);
+
+    // Drone history table
+    const entries = [];
+    for (let k in logData) if (logData[k].droneId === id) entries.push(logData[k]);
+    if (entries.length) {
+      const table = document.createElement("table");
+      const thead = `<tr><th>Action</th><th>Name</th><th>IBM</th><th>Date/Time</th><th>Notes</th></tr>`;
+      table.innerHTML = thead;
+      const lastOutIndex = entries.map(l=>l.action).lastIndexOf("OUT");
+      entries.forEach((l,index)=>{
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${l.action}</td><td>${l.name}</td><td>${l.ibm}</td><td>${l.time}</td><td>${l.notes}</td>`;
+        if(index === lastOutIndex && l.action==="OUT") tr.classList.add("highlight");
+        table.appendChild(tr);
+      });
+      container.appendChild(table);
+    }
+    adminDroneList.appendChild(container);
+  });
+}
+
+// ----------------------------
+// 🔹 Actions
+// ----------------------------
+function toggleAdmin() {
+  if (!adminPanel.classList.contains("hidden")) {
+    adminPanel.classList.add("hidden");
+    return;
+  }
+  if (prompt("Admin PIN") !== ADMIN_PIN) return alert("Incorrect PIN");
+  adminPanel.classList.remove("hidden");
+}
+
+function addDrone() {
+  const name = newDrone.value.trim();
+  if (!name) return;
+  const key = dronesRef.push().key;
+  dronesRef.child(key).set({ id: key, name });
+  newDrone.value = "";
+}
+
+function deleteDrone(id) {
+  if (!confirm("Delete this drone and all its logs?")) return;
+  dronesRef.child(id).remove();
+  logRef.orderByChild('droneId').equalTo(id).once('value', snap => {
+    snap.forEach(child => child.ref.remove());
+  });
+}
+
+function checkOut(id) {
+  const name = userName.value.trim();
+  const ibm = userIBM.value.trim();
+  if (!name || !ibm) return alert("Name and IBM required");
+  logRef.push({
+    droneId: id,
+    name, ibm,
+    action: "OUT",
+    time: new Date().toLocaleString(),
+    notes: ""
+  });
+}
+
+function checkIn(id) {
+  const notesText = notes.value.trim();
+  if (!notesText) return alert("Notes REQUIRED on check-in");
+  logRef.push({
+    droneId: id,
+    name: userName.value,
+    ibm: userIBM.value,
+    action: "IN",
+    time: new Date().toLocaleString(),
+    notes: notesText
+  });
+  notes.value = "";
+}
+
+function exportCSV() {
+  let csv = "Drone,Name,IBM,Action,Time,Notes\n";
+  Object.values(logData).forEach(l=>{
+    const d = drones[l.droneId];
+    csv += `${d?.name},${l.name},${l.ibm},${l.action},${l.time},${l.notes}\n`;
+  });
+  const blob = new Blob([csv], {type:"text/csv"});
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "drone_log.csv";
+  a.click();
+}
+</script>
+</body>
+</html>
